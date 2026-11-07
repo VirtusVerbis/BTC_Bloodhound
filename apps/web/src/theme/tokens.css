@@ -823,6 +823,15 @@ button.primary {
   border-radius: 4px;
 }
 
+.about-lnurl-qr {
+  display: block;
+  max-width: 240px;
+  width: 100%;
+  height: auto;
+  border: 1px solid #333;
+  border-radius: 8px;
+}
+
 .queue-panel {
   padding: 1.5rem;
   max-width: 720px;

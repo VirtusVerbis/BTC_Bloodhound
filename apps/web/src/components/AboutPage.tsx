@@ -86,6 +86,16 @@ export function AboutPage({ sync }: AboutPageProps) {
         <ExternalLinkList links={relatedSitesLinks} />
       </section>
 
+      <section className="about-section about-lnurl-section" aria-label="Lightning tip QR code">
+        <img
+          className="about-lnurl-qr"
+          src="/lnurl_address.jpeg"
+          alt="QR code to send a Bitcoin Lightning tip"
+          width={1024}
+          height={1024}
+        />
+      </section>
+
       <section className="about-section">
         <h2>Keyboard commands</h2>
         <ul className="about-link-list">
