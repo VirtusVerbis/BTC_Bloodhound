@@ -17,6 +17,19 @@ export interface KeyboardCommand {
 
 export const openSourceRepoUrl = "https://github.com/VirtusVerbis/BTC_Bloodhound";
 
+export const relatedSitesLinks: ExternalLink[] = [
+  {
+    label: "bitcoinpunchup.com",
+    url: "https://bitcoinpunchup.com",
+    description: "BTC Price Visualizer",
+  },
+  {
+    label: "bitcoinmidnight.com",
+    url: "https://bitcoinmidnight.com",
+    description: "BTC Price, Open Interest Interactive Craps",
+  },
+];
+
 export const contactLinks: ExternalLink[] = [
   {
     label: "YouTube",

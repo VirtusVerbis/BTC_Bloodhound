@@ -11,6 +11,7 @@ import {
   monitoringIntro,
   openSourceRepoUrl,
   purposeText,
+  relatedSitesLinks,
 } from "../content/aboutContent";
 import { formatQuotaCount } from "../lib/quotaFormat";
 import {
@@ -62,6 +63,16 @@ export function AboutPage({ sync }: AboutPageProps) {
       </section>
 
       <section className="about-section">
+        <h2>Purpose</h2>
+        <p>{purposeText}</p>
+      </section>
+
+      <section className="about-section">
+        <h2>Contact</h2>
+        <ExternalLinkList links={contactLinks} />
+      </section>
+
+      <section className="about-section">
         <h2>Open Source Repo</h2>
         <p>
           <a href={openSourceRepoUrl} target="_blank" rel="noopener noreferrer">
@@ -71,13 +82,8 @@ export function AboutPage({ sync }: AboutPageProps) {
       </section>
 
       <section className="about-section">
-        <h2>Contact</h2>
-        <ExternalLinkList links={contactLinks} />
-      </section>
-
-      <section className="about-section">
-        <h2>Purpose</h2>
-        <p>{purposeText}</p>
+        <h2>Related sites</h2>
+        <ExternalLinkList links={relatedSitesLinks} />
       </section>
 
       <section className="about-section">
