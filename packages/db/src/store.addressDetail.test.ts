@@ -1,6 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { openDatabase, runMigrations, Store } from "./index.js";
 
+describe("countIndexedTxsForHacker", () => {
+  it("counts a transaction once when it touches the address on both sides", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({ address: "bc1qhacker", role: "hacker", isFlaggedHacker: true });
+    await store.upsertAddress({ address: "bc1qother", role: "downstream", hopFromHacker: 1 });
+    await store.upsertEdge({
+      fromAddress: "bc1qother",
+      toAddress: "bc1qhacker",
+      txid: "shared",
+      amountSats: 100,
+      direction: "in_to_hacker",
+    });
+    await store.upsertEdge({
+      fromAddress: "bc1qhacker",
+      toAddress: "bc1qother",
+      txid: "shared",
+      amountSats: 40,
+      direction: "out_from_hacker",
+    });
+    await store.upsertEdge({
+      fromAddress: "bc1qhacker",
+      toAddress: "bc1qother",
+      txid: "only-out",
+      amountSats: 10,
+      direction: "out_from_hacker",
+    });
+    expect(await store.countIndexedTxsForHacker("bc1qhacker")).toBe(2);
+  });
+});
+
 describe("getAddressDetail", () => {
   it("returns relatedTxs, outgoingEdgeCount, totalSent, and hack timing from batched tx lookup", async () => {
     const { sqlite, db } = openDatabase(":memory:");

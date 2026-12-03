@@ -267,6 +267,27 @@ function outEdgeKeysetAfter(cursor: OutEdgeKeysetCursor) {
   return clause;
 }
 
+type HackTimingCandidate = {
+  txid: string;
+  edgeBlockTime: string | null;
+  txBlockTime: string | null;
+  txBlockHeight: number | null;
+};
+
+function earlierHackTiming(
+  left: HackTimingCandidate | undefined,
+  right: HackTimingCandidate | undefined,
+): HackTimingCandidate | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  const leftHeight = left.txBlockHeight ?? 2147483647;
+  const rightHeight = right.txBlockHeight ?? 2147483647;
+  if (leftHeight !== rightHeight) return leftHeight < rightHeight ? left : right;
+  const leftTime = left.txBlockTime ?? left.edgeBlockTime ?? "9999";
+  const rightTime = right.txBlockTime ?? right.edgeBlockTime ?? "9999";
+  return leftTime <= rightTime ? left : right;
+}
+
 function chunkArray<T>(items: T[], size: number): T[][] {
   if (size <= 0) return items.length > 0 ? [items] : [];
   const chunks: T[][] = [];
@@ -1975,39 +1996,76 @@ export class Store {
       .from(edges)
       .where(eq(edges.fromAddress, address))
       .get();
-    const touching = await this.db
+    const incoming = await this.db
       .select({ count: sql<number>`count(*)` })
       .from(edges)
-      .where(or(eq(edges.fromAddress, address), eq(edges.toAddress, address)))
+      .where(eq(edges.toAddress, address))
       .get();
+    const self = await this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(edges)
+      .where(and(eq(edges.fromAddress, address), eq(edges.toAddress, address)))
+      .get();
+    const fromCount = Number(outgoing?.count ?? 0);
+    const toCount = Number(incoming?.count ?? 0);
+    const selfCount = Number(self?.count ?? 0);
     return {
-      outgoingEdgeCount: outgoing?.count ?? 0,
+      outgoingEdgeCount: fromCount,
       totalSent: outgoing?.total ?? 0,
-      relatedTxsTotal: touching?.count ?? 0,
+      relatedTxsTotal: fromCount + toCount - selfCount,
     };
   }
 
-  async getRecentEdgesForAddress(address: string, limit = ADDRESS_DETAIL_TX_LIMIT) {
+  private recentEdgeSelect() {
+    return {
+      fromAddress: edges.fromAddress,
+      toAddress: edges.toAddress,
+      txid: edges.txid,
+      amountSats: edges.amountSats,
+      blockTime: edges.blockTime,
+      txBlockTime: transactions.blockTime,
+      txBlockHeight: transactions.blockHeight,
+    };
+  }
+
+  private async listRecentEdgesOnSide(address: string, side: "from" | "to", limit: number) {
+    const where = side === "from" ? eq(edges.fromAddress, address) : eq(edges.toAddress, address);
     return await this.db
-      .select({
-        fromAddress: edges.fromAddress,
-        toAddress: edges.toAddress,
-        txid: edges.txid,
-        amountSats: edges.amountSats,
-        blockTime: edges.blockTime,
-        txBlockTime: transactions.blockTime,
-        txBlockHeight: transactions.blockHeight,
-      })
+      .select(this.recentEdgeSelect())
       .from(edges)
       .leftJoin(transactions, eq(edges.txid, transactions.txid))
-      .where(or(eq(edges.fromAddress, address), eq(edges.toAddress, address)))
+      .where(where)
       .orderBy(sql`coalesce(${transactions.blockTime}, ${edges.blockTime}) desc`)
       .limit(limit)
       .all();
   }
 
-  async resolveHackTimingForAddress(address: string) {
-    const row = await this.db
+  async getRecentEdgesForAddress(address: string, limit = ADDRESS_DETAIL_TX_LIMIT) {
+    const cap = Math.max(0, Math.floor(limit));
+    if (cap === 0) return [];
+    const [fromRows, toRows] = await Promise.all([
+      this.listRecentEdgesOnSide(address, "from", cap),
+      this.listRecentEdgesOnSide(address, "to", cap),
+    ]);
+    const seen = new Set<string>();
+    const merged = [];
+    for (const row of [...fromRows, ...toRows]) {
+      const key = `${row.fromAddress}|${row.toAddress}|${row.txid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+    merged.sort((a, b) => {
+      const aKey = a.txBlockTime ?? a.blockTime ?? "";
+      const bKey = b.txBlockTime ?? b.blockTime ?? "";
+      return bKey.localeCompare(aKey);
+    });
+    return merged.slice(0, cap);
+  }
+
+  private async earliestTimedEdgeOnSide(address: string, side: "from" | "to") {
+    const where = side === "from" ? eq(edges.fromAddress, address) : eq(edges.toAddress, address);
+    return await this.db
       .select({
         txid: edges.txid,
         edgeBlockTime: edges.blockTime,
@@ -2018,7 +2076,7 @@ export class Store {
       .leftJoin(transactions, eq(edges.txid, transactions.txid))
       .where(
         and(
-          or(eq(edges.fromAddress, address), eq(edges.toAddress, address)),
+          where,
           or(
             isNotNull(transactions.blockHeight),
             isNotNull(transactions.blockTime),
@@ -2032,6 +2090,14 @@ export class Store {
       )
       .limit(1)
       .get();
+  }
+
+  async resolveHackTimingForAddress(address: string) {
+    const [fromRow, toRow] = await Promise.all([
+      this.earliestTimedEdgeOnSide(address, "from"),
+      this.earliestTimedEdgeOnSide(address, "to"),
+    ]);
+    const row = earlierHackTiming(fromRow, toRow);
 
     if (!row) {
       return {
@@ -4143,12 +4209,14 @@ export class Store {
   }
 
   async countIndexedTxsForHacker(address: string): Promise<number> {
-    const row = await this.db
-      .select({ count: sql<number>`count(distinct ${edges.txid})` })
-      .from(edges)
-      .where(or(eq(edges.toAddress, address), eq(edges.fromAddress, address)))
-      .get();
-    return row?.count ?? 0;
+    const rows = (await this.db.all(sql`
+      SELECT COUNT(*) AS count FROM (
+        SELECT ${edges.txid} AS txid FROM ${edges} WHERE ${edges.fromAddress} = ${address}
+        UNION
+        SELECT ${edges.txid} AS txid FROM ${edges} WHERE ${edges.toAddress} = ${address}
+      )
+    `)) as Array<{ count: number }>;
+    return Number(rows[0]?.count ?? 0);
   }
 
   async getBackfillState(address: string) {

@@ -110,26 +110,27 @@ ORDER BY a.inbound_sats DESC, a.hop_from_hacker DESC
 LIMIT ${cap}`;
 }
 
-/** Index-ordered page of stale-due downstream addresses, including inbound for an in-memory max. */
-export const STALE_TOP_INBOUND_PAGE = 64;
-
+/**
+ * Highest-inbound stale-due downstream address.
+ * Walks idx_addresses_poll_due (inbound descending) and stops at the first
+ * sync_state row that is due. Callers must reject this SQL if EXPLAIN adds a
+ * TEMP B-TREE or scans addresses.
+ */
 export function listDownstreamStaleInboundPageSql(
   maxDepth: number,
   cutoffIso: string,
   minExpandSats = 0,
-  limit = STALE_TOP_INBOUND_PAGE,
 ): string {
   const depth = Math.floor(maxDepth);
   const cutoff = sqlStringLiteral(cutoffIso);
   const floor = Math.max(0, Math.floor(minExpandSats));
-  const cap = Math.max(1, Math.floor(limit));
   return `SELECT a.address, a.inbound_sats
-FROM sync_state s INDEXED BY idx_sync_state_polled
-INNER JOIN addresses a ON a.address = s.address
-WHERE s.last_polled_at <= ${cutoff}
-  AND ${downstreamPollEligibleWhereSql("a", depth, floor)}
-ORDER BY s.last_polled_at ASC
-LIMIT ${cap}`;
+FROM addresses a INDEXED BY idx_addresses_poll_due
+INNER JOIN sync_state s ON s.address = a.address
+WHERE ${downstreamPollEligibleWhereSql("a", depth, floor)}
+  AND s.last_polled_at <= ${cutoff}
+ORDER BY a.inbound_sats DESC, a.hop_from_hacker DESC
+LIMIT 1`;
 }
 
 /** Highest inbound address from an index-ordered stale page. */
@@ -159,11 +160,11 @@ export function listDownstreamStalePolledSql(
   const cutoff = sqlStringLiteral(cutoffIso);
   const cap = Math.max(0, Math.floor(limit));
   return `SELECT a.address
-FROM sync_state s
-INNER JOIN addresses a ON a.address = s.address
+FROM sync_state s INDEXED BY idx_sync_state_polled
+CROSS JOIN addresses a ON a.address = s.address
 WHERE s.last_polled_at <= ${cutoff}
   AND ${downstreamPollEligibleWhereSql("a", depth, minExpandSats)}
-ORDER BY s.last_polled_at ASC, a.hop_from_hacker ASC
+ORDER BY s.last_polled_at ASC
 LIMIT ${cap}`;
 }
 

@@ -102,9 +102,10 @@ describe("pollDueQuery", () => {
 
   it("listDownstreamStalePolledSql joins sync_state and orders by last_polled_at", () => {
     const sql = listDownstreamStalePolledSql(5, "2020-01-01T00:00:00.000Z", 2);
-    expect(sql).toContain("INNER JOIN addresses a");
+    expect(sql).toContain("CROSS JOIN addresses a");
     expect(sql).toContain("last_polled_at <= '2020-01-01T00:00:00.000Z'");
-    expect(sql).toContain("ORDER BY s.last_polled_at ASC, a.hop_from_hacker ASC");
+    expect(sql).toContain("ORDER BY s.last_polled_at ASC");
+    expect(sql).not.toContain("hop_from_hacker ASC");
     expect(sql).toContain("LIMIT 2");
   });
 
@@ -154,6 +155,7 @@ describe("pollDueQuery", () => {
     const staleListDetails = staleListPlan.map((p) => p.detail).join("\n");
     expect(staleListDetails).toMatch(/idx_sync_state_(polled|addr_last_polled)/);
     expect(staleListDetails).not.toMatch(/idx_addresses_poll_due/);
+    expect(staleListDetails).not.toMatch(/TEMP B-TREE/);
 
     const stalePagePlan = sqlite
       .prepare(
@@ -161,11 +163,11 @@ describe("pollDueQuery", () => {
       )
       .all() as Array<{ detail: string }>;
     const stalePageDetails = stalePagePlan.map((p) => p.detail).join("\n");
-    expect(stalePageDetails).toMatch(/idx_sync_state_(polled|addr_last_polled)/);
+    expect(stalePageDetails).toMatch(/idx_addresses_poll_due/);
     expect(stalePageDetails).not.toMatch(/TEMP B-TREE/);
     expect(stalePageDetails).not.toMatch(/SCAN addresses/);
     expect(stalePageDetails).not.toMatch(/CORRELATED SCALAR SUBQUERY/);
-    expect(listDownstreamStaleInboundPageSql(5, "2020-01-01T00:00:00.000Z", 100_000)).toMatch(/LIMIT 64/);
+    expect(listDownstreamStaleInboundPageSql(5, "2020-01-01T00:00:00.000Z", 100_000)).toMatch(/LIMIT 1/);
   });
 
   it("pickHighestInbound chooses the largest inbound row", () => {
