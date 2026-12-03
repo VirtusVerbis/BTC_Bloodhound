@@ -36,6 +36,12 @@ describe("hackersPollMsSidecar config", () => {
     expect(config.hackersPollMsSidecar).toBe(90_000);
   });
 
+  it("floors hackersPollMs at 60000 and keeps the one hour default", () => {
+    expect(loadConfig({}).hackersPollMs).toBe(3_600_000);
+    expect(loadConfig({ HACKERS_POLL_MS: "300000" }).hackersPollMs).toBe(300_000);
+    expect(loadConfig({ HACKERS_POLL_MS: "1000" }).hackersPollMs).toBe(60_000);
+  });
+
   it("floors hackersPollMsSidecar at 60000", () => {
     const config = loadConfig({ HACKERS_POLL_MS_SIDECAR: "1000" });
     expect(config.hackersPollMsSidecar).toBe(60_000);

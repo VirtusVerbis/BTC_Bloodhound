@@ -10,7 +10,7 @@ export const JOB_PRIORITY = {
   AUDIT_HACKER_BACKFILL: 7,
   POLL_HACKER: 6,
   CRON_EXPAND: 5,
-  POLL_DOWNSTREAM: 5,
+  POLL_DOWNSTREAM: 6,
   PROCESS_TX: 4,
   SYNC_COLDCARDWATCH: 3,
   SYNC_VERCEL_TRACKERS: 3,
@@ -336,7 +336,7 @@ export function loadConfig(env: EnvMap = process.env as EnvMap): AppConfig {
     maxGraphVictims: Number(env.MAX_GRAPH_VICTIMS ?? 10000),
     maxGraphDownstream: Number(env.MAX_GRAPH_DOWNSTREAM ?? 10000),
     recentHackersLimit: Math.max(1, Number(env.RECENT_HACKERS_LIMIT ?? 5)),
-    hackersPollMs: Math.max(3_600_000, Number(env.HACKERS_POLL_MS ?? 3_600_000)),
+    hackersPollMs: Math.max(60_000, Number(env.HACKERS_POLL_MS ?? 3_600_000)),
     hackersPollMsSidecar: Math.max(60_000, Number(env.HACKERS_POLL_MS_SIDECAR ?? 60_000)),
     maxQueueDepth: Number(env.MAX_QUEUE_DEPTH ?? 360),
     queueSchedulingResumeDepth:

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   filterHackers,
   flattenHackersForNav,
+  formatHackerOptionLabel,
   groupHackersForDropdown,
   isHackerRecent,
   type Hacker,
@@ -85,6 +86,17 @@ describe("hackerGroups recent cache", () => {
     expect(isHackerRecent("bc1qh2", recentSet)).toBe(false);
   });
 
+  it("orders Last activity by lastGraphActivityAt and falls back to the recent cache", () => {
+    const withTimes: Hacker[] = [
+      { ...hackers[0]!, lastGraphActivityAt: "2026-01-01T00:00:00.000Z" },
+      { ...hackers[1]!, lastGraphActivityAt: "2026-09-01T00:00:00.000Z" },
+      ...hackers.slice(2),
+    ];
+    const sections = groupHackersForDropdown(withTimes, recentHackers, 5);
+    expect(sections.recent?.items.map((h) => h.address)).toEqual(["bc1qh2", "bc1qh1"]);
+    expect(formatHackerOptionLabel(sections.recent!.items[0]!, true)).toContain("2026-09-01");
+  });
+
   it("groups recent hackers at top of dropdown", () => {
     const sections = groupHackersForDropdown(hackers, recentHackers);
     expect(sections.recent?.label).toBe("Last activity");
@@ -105,6 +117,15 @@ describe("hackerGroups recent cache", () => {
     expect(coldcard?.sourceGroups[0]?.items.map((h) => h.address)).toEqual(["bc1qh1", "bc1qh2"]);
     expect(sections.xGroup?.label).toBe("X");
     expect(sections.xGroup?.items.map((h) => h.address)).toEqual(["bc1ql1", "bc1qled1", "bc1qbin1"]);
+  });
+
+  it("shows a moved count when victim and downstream counts are zero", () => {
+    const label = formatHackerOptionLabel(
+      { ...hackers[1]!, recentMovedCount: 2 },
+      true,
+    );
+    expect(label).toContain("2 moved");
+    expect(label.startsWith("●")).toBe(true);
   });
 
   it("flattens nav order as recent, hack sections, then X", () => {

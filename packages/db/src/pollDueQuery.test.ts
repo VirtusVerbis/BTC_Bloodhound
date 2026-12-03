@@ -6,6 +6,9 @@ import {
   isDownstreamPollEligibleAddress,
   listDownstreamNeverPolledSql,
   listDownstreamStalePolledSql,
+  listDownstreamStaleInboundPageSql,
+  mergeDownstreamPollCandidates,
+  pickHighestInbound,
   pollDueCountSql,
   pollDueNeverCountSql,
   pollDueStaleCountSql,
@@ -66,13 +69,35 @@ describe("pollDueQuery", () => {
     expect(sql).toContain("last_polled_at <= '2020-01-01T00:00:00.000Z'");
   });
 
-  it("listDownstreamNeverPolledSql uses LEFT JOIN anti-join and hop order", () => {
+  it("listDownstreamNeverPolledSql uses LEFT JOIN anti-join and inbound order", () => {
     const sql = listDownstreamNeverPolledSql(5, 3);
     expect(sql).toContain("LEFT JOIN sync_state s");
     expect(sql).toContain("s.address IS NULL");
-    expect(sql).toContain("ORDER BY a.hop_from_hacker ASC");
+    expect(sql).toContain("INDEXED BY idx_addresses_poll_due");
+    expect(sql).toContain("ORDER BY a.inbound_sats DESC, a.hop_from_hacker DESC");
     expect(sql).toContain("LIMIT 3");
     expect(sql).not.toContain("NOT EXISTS");
+  });
+
+  it("mergeDownstreamPollCandidates reserves one high-inbound stale slot", () => {
+    expect(
+      mergeDownstreamPollCandidates(
+        [{ address: "whale" }],
+        [{ address: "never-a" }, { address: "never-b" }],
+        [{ address: "old" }],
+        1,
+      ).map((row) => row.address),
+    ).toEqual(["whale"]);
+    expect(
+      mergeDownstreamPollCandidates([], [{ address: "never-a" }], [{ address: "old" }], 2).map(
+        (row) => row.address,
+      ),
+    ).toEqual(["never-a"]);
+    expect(
+      mergeDownstreamPollCandidates([], [], [{ address: "old" }, { address: "older" }], 1).map(
+        (row) => row.address,
+      ),
+    ).toEqual(["old"]);
   });
 
   it("listDownstreamStalePolledSql joins sync_state and orders by last_polled_at", () => {
@@ -113,6 +138,45 @@ describe("pollDueQuery", () => {
     expect(countDetails).toMatch(/idx_addresses_poll_due/);
     expect(countDetails).toMatch(/inbound_sats/);
     expect(countDetails).not.toMatch(/CORRELATED SCALAR SUBQUERY/);
+
+    const neverListPlan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${listDownstreamNeverPolledSql(5, 3, 100_000)};`)
+      .all() as Array<{ detail: string }>;
+    const neverListDetails = neverListPlan.map((p) => p.detail).join("\n");
+    expect(neverListDetails).toMatch(/idx_addresses_poll_due/);
+    expect(neverListDetails).not.toMatch(/TEMP B-TREE/);
+
+    const staleListPlan = sqlite
+      .prepare(
+        `EXPLAIN QUERY PLAN ${listDownstreamStalePolledSql(5, "2020-01-01T00:00:00.000Z", 2, 100_000)};`,
+      )
+      .all() as Array<{ detail: string }>;
+    const staleListDetails = staleListPlan.map((p) => p.detail).join("\n");
+    expect(staleListDetails).toMatch(/idx_sync_state_(polled|addr_last_polled)/);
+    expect(staleListDetails).not.toMatch(/idx_addresses_poll_due/);
+
+    const stalePagePlan = sqlite
+      .prepare(
+        `EXPLAIN QUERY PLAN ${listDownstreamStaleInboundPageSql(5, "2020-01-01T00:00:00.000Z", 100_000)};`,
+      )
+      .all() as Array<{ detail: string }>;
+    const stalePageDetails = stalePagePlan.map((p) => p.detail).join("\n");
+    expect(stalePageDetails).toMatch(/idx_sync_state_(polled|addr_last_polled)/);
+    expect(stalePageDetails).not.toMatch(/TEMP B-TREE/);
+    expect(stalePageDetails).not.toMatch(/SCAN addresses/);
+    expect(stalePageDetails).not.toMatch(/CORRELATED SCALAR SUBQUERY/);
+    expect(listDownstreamStaleInboundPageSql(5, "2020-01-01T00:00:00.000Z", 100_000)).toMatch(/LIMIT 64/);
+  });
+
+  it("pickHighestInbound chooses the largest inbound row", () => {
+    expect(
+      pickHighestInbound([
+        { address: "small", inbound_sats: 10 },
+        { address: "whale", inbound_sats: 50 },
+        { address: "mid", inbound_sats: 20 },
+      ])?.address,
+    ).toBe("whale");
+    expect(pickHighestInbound([])).toBeNull();
   });
 
   it("pollDueCountSql matches never-polled plus stale", () => {
@@ -143,6 +207,21 @@ describe("pollDueQuery", () => {
     expect(never.count).toBe(2);
     expect(stale.count).toBe(1);
     expect(combined.count).toBe(never.count + stale.count);
+  });
+
+  it("listDownstreamNeverPolledSql returns the largest inbound address first", () => {
+    const { sqlite } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const insert = sqlite.prepare(
+      `INSERT INTO addresses (address, role, created_at, hop_from_hacker, expand_status, inbound_sats)
+       VALUES (?, 'downstream', '2020-01-01T00:00:00.000Z', ?, 'expanded', ?)`,
+    );
+    insert.run("small-hop0", 0, 100_000);
+    insert.run("large-hop2", 2, 5_000_000);
+    const rows = sqlite.prepare(listDownstreamNeverPolledSql(5, 2, 100_000)).all() as Array<{
+      address: string;
+    }>;
+    expect(rows.map((row) => row.address)).toEqual(["large-hop2", "small-hop0"]);
   });
 
   it("clampPollDueCount floors at zero", () => {

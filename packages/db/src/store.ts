@@ -58,6 +58,9 @@ import {
   isDownstreamPollEligibleAddress,
   listDownstreamNeverPolledSql,
   listDownstreamStalePolledSql,
+  listDownstreamStaleInboundPageSql,
+  mergeDownstreamPollCandidates,
+  pickHighestInbound,
   pollDueCountPrefixSql,
   sqlStringLiteral,
 } from "./pollDueQuery.js";
@@ -683,7 +686,10 @@ export class Store {
     return this.maxQueueDepth;
   }
 
-  async upsertAddress(data: AddressUpsertData) {
+  async upsertAddress(data: AddressUpsertData): Promise<{
+    previousLiveBalanceSats: number | null;
+    isFlaggedHacker: boolean;
+  }> {
     const existing = await this.getAddress(data.address);
     const ts = now();
     const role = data.role ?? "unknown";
@@ -761,6 +767,10 @@ export class Store {
       await this.applyAddressStatsDelta(existing, updated);
       await this.maybeMarkMonitorSnapshotDirty(existing, updated);
     }
+    return {
+      previousLiveBalanceSats: existing?.liveBalanceSats ?? null,
+      isFlaggedHacker: updated?.isFlaggedHacker ?? existing?.isFlaggedHacker ?? false,
+    };
   }
 
   /** Insert address row only when absent; returns true when a new row was created. */
@@ -1014,8 +1024,9 @@ export class Store {
     await this.adjustCrawlPendingCount(crawlPendingDelta);
   }
 
-  async upsertEdgesBatch(rows: EdgeUpsertData[]): Promise<void> {
-    if (rows.length === 0) return;
+  async upsertEdgesBatch(rows: EdgeUpsertData[]): Promise<Set<string>> {
+    const existingKeys = new Set<string>();
+    if (rows.length === 0) return existingKeys;
     let totalInDelta = 0;
     let totalOutDelta = 0;
     for (let i = 0; i < rows.length; i += this.d1BatchSize) {
@@ -1040,7 +1051,9 @@ export class Store {
             .where(and(inArray(edges.txid, txidChunk), inArray(edges.direction, directions)))
             .all();
           for (const row of existing) {
-            oldEdgeByKey.set(`${row.fromAddress}|${row.toAddress}|${row.txid}`, {
+            const key = `${row.fromAddress}|${row.toAddress}|${row.txid}`;
+            existingKeys.add(key);
+            oldEdgeByKey.set(key, {
               amountSats: row.amountSats,
               direction: row.direction,
             });
@@ -1140,6 +1153,7 @@ export class Store {
       }
     }
     await this.adjustEdgeTotalsCounters(totalInDelta, totalOutDelta);
+    return existingKeys;
   }
 
   private async applyHackerVictimPeakDelta(
@@ -4962,19 +4976,43 @@ LIMIT ${remaining}
     if (cap === 0) return [];
     const floor = Math.max(0, Math.floor(minExpandSats));
 
+    if (cap === 1) {
+      const stalePage = (await this.db.all(
+        sql.raw(`${listDownstreamStaleInboundPageSql(maxDepth, cutoff, floor)};`),
+      )) as Array<{ address: string; inbound_sats: number | null }>;
+      const staleTop = pickHighestInbound(stalePage);
+      if (staleTop) return [{ address: staleTop.address }];
+      return (await this.db.all(
+        sql.raw(`${listDownstreamNeverPolledSql(maxDepth, 1, floor)};`),
+      )) as Array<{ address: string }>;
+    }
+
     const neverPolled = (await this.db.all(
       sql.raw(`${listDownstreamNeverPolledSql(maxDepth, cap, floor)};`),
     )) as Array<{ address: string }>;
 
-    if (neverPolled.length >= cap) return neverPolled;
+    if (neverPolled.length === 0) {
+      return (await this.db.all(
+        sql.raw(`${listDownstreamStalePolledSql(maxDepth, cutoff, cap, floor)};`),
+      )) as Array<{ address: string }>;
+    }
 
-    const stale = (await this.db.all(
-      sql.raw(
-        `${listDownstreamStalePolledSql(maxDepth, cutoff, cap - neverPolled.length, floor)};`,
-      ),
-    )) as Array<{ address: string }>;
+    const stalePage = (await this.db.all(
+      sql.raw(`${listDownstreamStaleInboundPageSql(maxDepth, cutoff, floor)};`),
+    )) as Array<{ address: string; inbound_sats: number | null }>;
+    const staleBest = pickHighestInbound(stalePage);
+    const staleTop = staleBest ? [{ address: staleBest.address }] : [];
+    if (staleTop.length === 0) {
+      if (neverPolled.length >= cap) return neverPolled;
+      const stale = (await this.db.all(
+        sql.raw(
+          `${listDownstreamStalePolledSql(maxDepth, cutoff, cap - neverPolled.length, floor)};`,
+        ),
+      )) as Array<{ address: string }>;
+      return mergeDownstreamPollCandidates([], neverPolled, stale, cap);
+    }
 
-    return [...neverPolled, ...stale];
+    return mergeDownstreamPollCandidates(staleTop, neverPolled, [], cap);
   }
 
   async countDownstreamTreeNodes(maxDepth: number) {
@@ -5379,29 +5417,6 @@ LIMIT ${remaining}
     return result;
   }
 
-  async getExistingInToHackerEdgeKeys(
-    rows: Array<{ fromAddress: string; toAddress: string; txid: string }>,
-  ): Promise<Set<string>> {
-    const keys = new Set<string>();
-    if (rows.length === 0) return keys;
-    const txids = [...new Set(rows.map((row) => row.txid))];
-    for (const txidChunk of chunkArray(txids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-      const existing = await this.db
-        .select({
-          fromAddress: edges.fromAddress,
-          toAddress: edges.toAddress,
-          txid: edges.txid,
-        })
-        .from(edges)
-        .where(and(inArray(edges.txid, txidChunk), eq(edges.direction, "in_to_hacker")))
-        .all();
-      for (const row of existing) {
-        keys.add(`${row.fromAddress}|${row.toAddress}|${row.txid}`);
-      }
-    }
-    return keys;
-  }
-
   recordRecentHackerActivity(address: string, delta: RecentHackerActivityDelta): void {
     if (!address) return;
     if (!this.recentHackerActivityBuffer) {
@@ -5416,6 +5431,7 @@ LIMIT ${remaining}
     this.recentHackerActivityBuffer.set(address, {
       victims: (prev?.victims ?? 0) + (delta.victims ?? 0),
       downstream: (prev?.downstream ?? 0) + (delta.downstream ?? 0),
+      moved: (prev?.moved ?? 0) + (delta.moved ?? 0),
       at,
     });
   }

@@ -45,9 +45,13 @@ export function downstreamPollEligibleWhereSql(
 export function downstreamNeverPolledFromSql(
   maxDepth: number,
   minExpandSats = 0,
+  indexedByPollDue = false,
 ): string {
   const depth = Math.floor(maxDepth);
-  return `FROM addresses a
+  const from = indexedByPollDue
+    ? "FROM addresses a INDEXED BY idx_addresses_poll_due"
+    : "FROM addresses a";
+  return `${from}
 LEFT JOIN sync_state s ON s.address = a.address AND s.last_polled_at IS NOT NULL
 WHERE ${downstreamPollEligibleWhereSql("a", depth, minExpandSats)}
   AND s.address IS NULL`;
@@ -101,9 +105,47 @@ export function listDownstreamNeverPolledSql(
   const depth = Math.floor(maxDepth);
   const cap = Math.max(0, Math.floor(limit));
   return `SELECT a.address
-${downstreamNeverPolledFromSql(depth, minExpandSats)}
-ORDER BY a.hop_from_hacker ASC
+${downstreamNeverPolledFromSql(depth, minExpandSats, true)}
+ORDER BY a.inbound_sats DESC, a.hop_from_hacker DESC
 LIMIT ${cap}`;
+}
+
+/** Index-ordered page of stale-due downstream addresses, including inbound for an in-memory max. */
+export const STALE_TOP_INBOUND_PAGE = 64;
+
+export function listDownstreamStaleInboundPageSql(
+  maxDepth: number,
+  cutoffIso: string,
+  minExpandSats = 0,
+  limit = STALE_TOP_INBOUND_PAGE,
+): string {
+  const depth = Math.floor(maxDepth);
+  const cutoff = sqlStringLiteral(cutoffIso);
+  const floor = Math.max(0, Math.floor(minExpandSats));
+  const cap = Math.max(1, Math.floor(limit));
+  return `SELECT a.address, a.inbound_sats
+FROM sync_state s INDEXED BY idx_sync_state_polled
+INNER JOIN addresses a ON a.address = s.address
+WHERE s.last_polled_at <= ${cutoff}
+  AND ${downstreamPollEligibleWhereSql("a", depth, floor)}
+ORDER BY s.last_polled_at ASC
+LIMIT ${cap}`;
+}
+
+/** Highest inbound address from an index-ordered stale page. */
+export function pickHighestInbound<T extends { address: string; inbound_sats?: number | null }>(
+  rows: T[],
+): T | null {
+  let best: T | null = null;
+  let bestInbound = -1;
+  for (const row of rows) {
+    const inbound = Math.max(0, Math.floor(Number(row.inbound_sats ?? 0)));
+    if (best == null || inbound > bestInbound) {
+      best = row;
+      bestInbound = inbound;
+    }
+  }
+  return best;
 }
 
 /** Stale-polled downstream addresses (last_polled_at <= cutoff). */
@@ -123,6 +165,21 @@ WHERE s.last_polled_at <= ${cutoff}
   AND ${downstreamPollEligibleWhereSql("a", depth, minExpandSats)}
 ORDER BY s.last_polled_at ASC, a.hop_from_hacker ASC
 LIMIT ${cap}`;
+}
+
+/** Combine never-polled and stale poll candidates, reserving one high-inbound stale slot. */
+export function mergeDownstreamPollCandidates(
+  staleTop: Array<{ address: string }>,
+  neverPolled: Array<{ address: string }>,
+  staleByAge: Array<{ address: string }>,
+  cap: number,
+): Array<{ address: string }> {
+  const limit = Math.max(0, Math.floor(cap));
+  if (limit === 0) return [];
+  if (neverPolled.length === 0) return staleByAge.slice(0, limit);
+  const top = staleTop[0];
+  if (!top) return neverPolled.slice(0, limit);
+  return [top, ...neverPolled.slice(0, Math.max(0, limit - 1))];
 }
 
 export function clampPollDueCount(value: number): number {

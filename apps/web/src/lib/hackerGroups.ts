@@ -9,6 +9,7 @@ export interface Hacker {
   lastGraphActivityAt?: string | null;
   recentVictimCount?: number;
   recentDownstreamCount?: number;
+  recentMovedCount?: number;
 }
 
 export interface RecentHackerEntry {
@@ -16,6 +17,7 @@ export interface RecentHackerEntry {
   at: string;
   victims: number;
   downstream: number;
+  moved?: number;
 }
 
 export interface HackerGroup {
@@ -89,18 +91,27 @@ export function filterHackers(hackers: Hacker[], q: string): Hacker[] {
 function activitySuffix(hacker: Hacker): string {
   const victims = hacker.recentVictimCount ?? 0;
   const downstream = hacker.recentDownstreamCount ?? 0;
-  if (victims === 0 && downstream === 0) return "";
+  const moved = hacker.recentMovedCount ?? 0;
+  if (victims === 0 && downstream === 0 && moved === 0) return "";
   const parts: string[] = [];
   if (victims > 0) parts.push(`${victims} victim${victims === 1 ? "" : "s"}`);
   if (downstream > 0) parts.push(`${downstream} downstream`);
+  if (moved > 0) parts.push(`${moved} moved`);
   return ` · ${parts.join(", ")}`;
+}
+
+/** YYYY-MM-DD from an ISO timestamp, for the Last activity option label. */
+export function formatActivityStamp(at: string): string {
+  return at.slice(0, 10);
 }
 
 export function formatHackerOptionLabel(hacker: Hacker, recent: boolean): string {
   const name = (hacker.label ?? hacker.address.slice(0, 12)) + "…";
   const btc = `(${satsToBtc(hacker.totalReceivedSats)} BTC)`;
+  const stamp =
+    recent && hacker.lastGraphActivityAt ? ` · ${formatActivityStamp(hacker.lastGraphActivityAt)}` : "";
   const suffix = recent ? activitySuffix(hacker) : "";
-  return recent ? `● ${name} ${btc}${suffix}` : `${name} ${btc}`;
+  return recent ? `● ${name} ${btc}${stamp}${suffix}` : `${name} ${btc}`;
 }
 
 export function groupHackersBySource(hackers: Hacker[]): HackerGroup[] {
@@ -175,12 +186,24 @@ function groupHackersByHackAndSource(
 export function groupHackersForDropdown(
   hackers: Hacker[],
   recentHackers: RecentHackerEntry[],
+  limit = 5,
 ): HackerDropdownSections {
-  const recentSorted = [...recentHackers].sort((a, b) => b.at.localeCompare(a.at));
-  const recentAddresses = new Set(recentSorted.map((entry) => entry.address));
-  const recentItems = recentSorted
-    .map((entry) => hackers.find((h) => h.address === entry.address))
-    .filter((h): h is Hacker => h != null);
+  const recentByAddress = new Map(recentHackers.map((entry) => [entry.address, entry]));
+  const cap = Math.max(1, Math.floor(limit));
+  const ranked = hackers
+    .map((hacker) => ({
+      hacker,
+      at: hacker.lastGraphActivityAt ?? recentByAddress.get(hacker.address)?.at ?? null,
+    }))
+    .filter((row): row is { hacker: Hacker; at: string } => row.at != null)
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, cap);
+  const recentAddresses = new Set(ranked.map((row) => row.hacker.address));
+  const recentItems = ranked.map((row) =>
+    row.hacker.lastGraphActivityAt
+      ? row.hacker
+      : { ...row.hacker, lastGraphActivityAt: row.at },
+  );
 
   const recent: HackerDropdownGroup | null =
     recentItems.length > 0

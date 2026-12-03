@@ -237,6 +237,7 @@ export function createApp(store: Store, config: AppConfig, opts?: { d1RowMeter?:
           lastGraphActivityAt: h.lastGraphActivityAt ?? null,
           recentVictimCount: recent?.victims ?? 0,
           recentDownstreamCount: recent?.downstream ?? 0,
+          recentMovedCount: recent?.moved ?? 0,
         };
       }),
     });

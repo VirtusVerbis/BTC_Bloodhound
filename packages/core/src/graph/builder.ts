@@ -745,42 +745,43 @@ export async function applyHackTraceEdgesChunk(
   }
 
   if (edgeRows.length > 0) {
-    const inToHackerRows = edgeRows.filter((row) => row.direction === "in_to_hacker");
-    const existingInToHackerKeys = await store.getExistingInToHackerEdgeKeys(inToHackerRows);
-    await store.upsertEdgesBatch(edgeRows);
+    // Keys come from the edge upsert's existing-row read (both directions). No second lookup.
+    const existingEdgeKeys = await store.upsertEdgesBatch(edgeRows);
 
     const activityAt = meta.blockTime ?? new Date().toISOString();
+    const activityRoots = new Set<string>();
     for (const edge of edgeRows) {
-      if (edge.direction === "in_to_hacker" && newVictimAddresses.has(edge.fromAddress)) {
-        store.recordRecentHackerActivity(edge.toAddress, { victims: 1, at: activityAt });
-      }
-    }
-    for (const edge of edgeRows) {
-      if (edge.direction !== "in_to_hacker" || newVictimAddresses.has(edge.fromAddress)) continue;
+      if (edge.direction !== "in_to_hacker") continue;
       const key = `${edge.fromAddress}|${edge.toAddress}|${meta.txid}`;
-      if (!existingInToHackerKeys.has(key)) {
+      if (newVictimAddresses.has(edge.fromAddress) || !existingEdgeKeys.has(key)) {
         store.recordRecentHackerActivity(edge.toAddress, { victims: 1, at: activityAt });
+        activityRoots.add(edge.toAddress);
       }
     }
-  }
 
-  const downstreamFromAddresses = [
-    ...new Set(
-      slice
-        .filter(
-          (edge) =>
-            edge.direction === "out_from_hacker" && newDownstreamAddresses.has(edge.toAddress),
-        )
-        .map((edge) => edge.fromAddress),
-    ),
-  ];
-  if (downstreamFromAddresses.length > 0) {
-    const activityAt = meta.blockTime ?? new Date().toISOString();
-    const rootsBySpender = await store.findRootHackersForSpenders(downstreamFromAddresses);
-    for (const roots of rootsBySpender.values()) {
-      for (const root of roots) {
-        store.recordRecentHackerActivity(root, { downstream: 1, at: activityAt });
+    const newOutEdges = edgeRows.filter((edge) => {
+      if (edge.direction !== "out_from_hacker") return false;
+      const key = `${edge.fromAddress}|${edge.toAddress}|${meta.txid}`;
+      return !existingEdgeKeys.has(key);
+    });
+    if (newOutEdges.length > 0) {
+      const spenders = [...new Set(newOutEdges.map((edge) => edge.fromAddress))];
+      const rootsBySpender = await store.findRootHackersForSpenders(spenders);
+      for (const edge of newOutEdges) {
+        const roots = rootsBySpender.get(edge.fromAddress) ?? [];
+        const isNewAddress = newDownstreamAddresses.has(edge.toAddress);
+        for (const root of roots) {
+          activityRoots.add(root);
+          store.recordRecentHackerActivity(root, {
+            at: activityAt,
+            downstream: isNewAddress ? 1 : 0,
+            moved: 1,
+          });
+        }
       }
+    }
+    if (activityRoots.size > 0) {
+      await store.bumpHackerGraphActivity([...activityRoots], activityAt);
     }
   }
 

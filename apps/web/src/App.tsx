@@ -168,6 +168,7 @@ export default function App() {
   const [queueError, setQueueError] = useState<string | null>(null);
   const lastSeenCompletedJobAtRef = useRef<string | null>(null);
   const [recentHackers, setRecentHackers] = useState<RecentHackerEntry[]>([]);
+  const [recentHackersLimit, setRecentHackersLimit] = useState(5);
   const [hackersPollMs, setHackersPollMs] = useState(DEFAULT_HACKERS_POLL_MS);
   const [hackersLoading, setHackersLoading] = useState(false);
   const prevApiThresholdRef = useRef(false);
@@ -227,19 +228,18 @@ export default function App() {
     }
   }, []);
 
-  const recentHackerAddresses = useMemo(
-    () => new Set(recentHackers.map((entry) => entry.address)),
-    [recentHackers],
-  );
-
   const filteredHackers = useMemo(
     () => filterHackers(hackers, filter),
     [hackers, filter],
   );
 
   const hackerDropdownSections = useMemo(
-    () => groupHackersForDropdown(filteredHackers, recentHackers),
-    [filteredHackers, recentHackers],
+    () => groupHackersForDropdown(filteredHackers, recentHackers, recentHackersLimit),
+    [filteredHackers, recentHackers, recentHackersLimit],
+  );
+  const recentHackerAddresses = useMemo(
+    () => new Set(hackerDropdownSections.recent?.items.map((hacker) => hacker.address) ?? []),
+    [hackerDropdownSections],
   );
   const sortedHackers = useMemo(
     () => flattenHackersForNav(hackerDropdownSections),
@@ -282,6 +282,13 @@ export default function App() {
           cfg.hackersPollMs >= MIN_HACKERS_POLL_MS
         ) {
           setHackersPollMs(Math.floor(cfg.hackersPollMs));
+        }
+        if (
+          cfg.recentHackersLimit != null &&
+          Number.isFinite(cfg.recentHackersLimit) &&
+          cfg.recentHackersLimit >= 1
+        ) {
+          setRecentHackersLimit(Math.floor(cfg.recentHackersLimit));
         }
         const victimsCap =
           cfg.maxGraphVictims != null && Number.isFinite(cfg.maxGraphVictims) && cfg.maxGraphVictims >= 1

@@ -7,6 +7,9 @@ import {
   isCacheFresh,
   listDownstreamNeverPolledSql,
   listDownstreamStalePolledSql,
+  listDownstreamStaleInboundPageSql,
+  mergeDownstreamPollCandidates,
+  pickHighestInbound,
   parseFlaggedHackersCache,
   pollDueCacheTtlSec,
   pollDueCountSql,
@@ -443,17 +446,43 @@ LIMIT ${cap};
 
     const cutoffIso = new Date(Date.now() - minIntervalSec * 1000).toISOString();
     const floor = Math.max(0, Math.floor(minExpandSats));
+    const mapAddr = (row: Record<string, unknown>) => ({ address: str(row.address) });
+
+    if (cap === 1) {
+      const stalePage = this.client.query(`${listDownstreamStaleInboundPageSql(depth, cutoffIso, floor)};`);
+      const staleTop = pickHighestInbound(
+        stalePage.map((row) => ({ address: str(row.address), inbound_sats: num(row.inbound_sats) })),
+      );
+      if (staleTop) return [{ address: staleTop.address }];
+      return this.client
+        .query(`${listDownstreamNeverPolledSql(depth, 1, floor)};`)
+        .map(mapAddr);
+    }
+
     const neverPolled = this.client
       .query(`${listDownstreamNeverPolledSql(depth, cap, floor)};`)
-      .map((row) => ({ address: str(row.address) }));
+      .map(mapAddr);
 
-    if (neverPolled.length >= cap) return neverPolled;
+    if (neverPolled.length === 0) {
+      return this.client
+        .query(`${listDownstreamStalePolledSql(depth, cutoffIso, cap, floor)};`)
+        .map(mapAddr);
+    }
 
-    const stale = this.client
-      .query(`${listDownstreamStalePolledSql(depth, cutoffIso, cap - neverPolled.length, floor)};`)
-      .map((row) => ({ address: str(row.address) }));
+    const stalePage = this.client.query(`${listDownstreamStaleInboundPageSql(depth, cutoffIso, floor)};`);
+    const staleBest = pickHighestInbound(
+      stalePage.map((row) => ({ address: str(row.address), inbound_sats: num(row.inbound_sats) })),
+    );
+    const staleTop = staleBest ? [{ address: staleBest.address }] : [];
+    if (staleTop.length === 0) {
+      if (neverPolled.length >= cap) return neverPolled;
+      const stale = this.client
+        .query(`${listDownstreamStalePolledSql(depth, cutoffIso, cap - neverPolled.length, floor)};`)
+        .map(mapAddr);
+      return mergeDownstreamPollCandidates([], neverPolled, stale, cap);
+    }
 
-    return [...neverPolled, ...stale];
+    return mergeDownstreamPollCandidates(staleTop, neverPolled, [], cap);
   }
 }
 

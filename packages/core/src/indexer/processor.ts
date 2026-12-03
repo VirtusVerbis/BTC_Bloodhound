@@ -782,7 +782,7 @@ async function auditHackerBackfill(
   address: string,
 ): Promise<void> {
   const stats = await router.withProvider((p) => p.getAddressStats(address));
-  await applyAddressStats(store, address, stats);
+  await applyAddressStats(store, address, stats, { minExpandSats: config.minExpandSats });
   const chainTxCount = stats.chain_stats.tx_count;
   const indexedTxs = await store.countIndexedTxsForHacker(address);
   await store.updateBackfillAudit(address, chainTxCount);
@@ -882,11 +882,15 @@ async function pollHacker(
   const needsProcess = processedIndex < pending.length;
   const pendingFields = (idx: number) => writePendingPayload(pending, idx, config);
 
+  let probedLastSeenTxid: string | null | undefined;
   if (!pollFetched && !needsProcess && budget.canCall()) {
     if (!statsFetched) {
-      const probe = await probePollAddressStats(store, router, address);
+      const probe = await probePollAddressStats(store, router, address, {
+        minExpandSats: config.minExpandSats,
+      });
       budget.consume();
       observedTxCount = probe.observedTxCount;
+      probedLastSeenTxid = probe.lastSeenTxid;
       statsFetched = true;
       if (probe.skipTxs) {
         await store.touchSyncPoll(address, lastObservedTxCountPatch(observedTxCount));
@@ -907,7 +911,10 @@ async function pollHacker(
       }
     }
 
-    const sync = await store.getSyncState(address);
+    const sync =
+      probedLastSeenTxid !== undefined
+        ? { lastSeenTxid: probedLastSeenTxid }
+        : await store.getSyncState(address);
     const page = await router.withProvider((p) => p.getAddressTxs(address));
     budget.consume();
     if (page.length === 0) {
@@ -1068,11 +1075,15 @@ async function pollDownstream(
     fillUntilTxid,
   });
 
+  let probedLastSeenTxid: string | null | undefined;
   if (!pollFetched && !needsProcess && budget.canCall()) {
     if (!statsFetched) {
-      const probe = await probePollAddressStats(store, router, address);
+      const probe = await probePollAddressStats(store, router, address, {
+        minExpandSats: config.minExpandSats,
+      });
       budget.consume();
       observedTxCount = probe.observedTxCount;
+      probedLastSeenTxid = probe.lastSeenTxid;
       statsFetched = true;
       if (probe.skipTxs) {
         await store.touchSyncPoll(address, lastObservedTxCountPatch(observedTxCount));
@@ -1088,7 +1099,10 @@ async function pollDownstream(
       }
     }
 
-    const sync = await store.getSyncState(address);
+    const sync =
+      probedLastSeenTxid !== undefined
+        ? { lastSeenTxid: probedLastSeenTxid }
+        : await store.getSyncState(address);
     const page = await router.withProvider((p) => p.getAddressTxs(address));
     budget.consume();
     if (page.length === 0) {
@@ -1130,7 +1144,10 @@ async function pollDownstream(
   ) {
     const stats = await router.withProvider((p) => p.getAddressStats(address));
     budget.consume();
-    const applied = await applyAddressStats(store, address, stats);
+    const applied = await applyAddressStats(store, address, stats, {
+      minExpandSats: config.minExpandSats,
+      previousObservedTxCount: observedTxCount ?? null,
+    });
     observedTxCount = applied.observedTxCount;
     gapChecked = true;
     const chainSpent =
@@ -1497,9 +1514,14 @@ async function expandDownstream(
   return { continued: false };
 }
 
-async function refreshBalance(store: Store, router: ChainRouter, address: string): Promise<void> {
+async function refreshBalance(
+  store: Store,
+  router: ChainRouter,
+  address: string,
+  minExpandSats: number,
+): Promise<void> {
   const stats = await router.withProvider((p) => p.getAddressStats(address));
-  await applyAddressStats(store, address, stats);
+  await applyAddressStats(store, address, stats, { minExpandSats });
 }
 
 async function syncColdcardwatch(
@@ -1766,7 +1788,7 @@ export async function processJob(
         result = await expandDownstream(store, router, config, payload, jobOpts);
         break;
       case "refresh_live_balance":
-        await refreshBalance(store, router, payload.address as string);
+        await refreshBalance(store, router, payload.address as string, config.minExpandSats);
         break;
       case "refresh_btc_usd_price": {
         const { usd, at } = await fetchMempoolBtcUsd(config.mempoolBase, store);

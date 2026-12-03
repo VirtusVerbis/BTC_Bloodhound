@@ -3,12 +3,19 @@ export interface RecentHackerEntry {
   at: string;
   victims: number;
   downstream: number;
+  moved: number;
 }
 
 export interface RecentHackerActivityDelta {
   victims?: number;
   downstream?: number;
+  moved?: number;
   at?: string;
+}
+
+function nonNegativeInt(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
 export function parseRecentHackersJson(raw: string | null | undefined): RecentHackerEntry[] {
@@ -23,13 +30,12 @@ export function parseRecentHackersJson(raw: string | null | undefined): RecentHa
       const address = typeof row.address === "string" ? row.address : "";
       const at = typeof row.at === "string" ? row.at : "";
       if (!address || !at) continue;
-      const victims = Number(row.victims);
-      const downstream = Number(row.downstream);
       out.push({
         address,
         at,
-        victims: Number.isFinite(victims) && victims > 0 ? Math.floor(victims) : 0,
-        downstream: Number.isFinite(downstream) && downstream > 0 ? Math.floor(downstream) : 0,
+        victims: nonNegativeInt(row.victims),
+        downstream: nonNegativeInt(row.downstream),
+        moved: nonNegativeInt(row.moved),
       });
     }
     return out;
@@ -59,7 +65,8 @@ export function mergeRecentHackerActivity(
         : atCandidates.reduce((max, cur) => (cur > max ? cur : max));
     const victims = (prev?.victims ?? 0) + (delta.victims ?? 0);
     const downstream = (prev?.downstream ?? 0) + (delta.downstream ?? 0);
-    byAddress.set(address, { address, at, victims, downstream });
+    const moved = (prev?.moved ?? 0) + (delta.moved ?? 0);
+    byAddress.set(address, { address, at, victims, downstream, moved });
   }
 
   return [...byAddress.values()]
@@ -76,7 +83,8 @@ export function recentHackersEqual(a: RecentHackerEntry[], b: RecentHackerEntry[
       left.address !== right.address ||
       left.at !== right.at ||
       left.victims !== right.victims ||
-      left.downstream !== right.downstream
+      left.downstream !== right.downstream ||
+      left.moved !== right.moved
     ) {
       return false;
     }

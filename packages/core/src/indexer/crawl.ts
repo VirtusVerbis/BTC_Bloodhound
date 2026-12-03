@@ -197,7 +197,7 @@ export async function scheduleDownstreamCrawl(
 
   const cwSync = await store.getSourceSync("coldcardwatch");
   const cwLast = cwSync?.lastSyncAt ? new Date(cwSync.lastSyncAt).getTime() : 0;
-  if (!skipNonCritical && ts - cwLast >= config.coldcardwatchSyncIntervalSec * 1000) {
+  if (!skipNonCritical && !throttled && ts - cwLast >= config.coldcardwatchSyncIntervalSec * 1000) {
     if (!enqueueCache.queueSchedulingPaused && enqueueCache.queueDepth < config.maxQueueDepth) {
       await store.enqueueJobIfAbsent("sync_coldcardwatch", {}, JOB_PRIORITY.SYNC_COLDCARDWATCH);
     }
@@ -208,7 +208,7 @@ export async function scheduleDownstreamCrawl(
   const htLast = htSync?.lastSyncAt ? new Date(htSync.lastSyncAt).getTime() : 0;
   const swLast = swSync?.lastSyncAt ? new Date(swSync.lastSyncAt).getTime() : 0;
   const vtLast = Math.max(htLast, swLast);
-  if (!skipNonCritical && ts - vtLast >= config.vercelTrackersSyncIntervalSec * 1000) {
+  if (!skipNonCritical && !throttled && ts - vtLast >= config.vercelTrackersSyncIntervalSec * 1000) {
     if (!enqueueCache.queueSchedulingPaused && enqueueCache.queueDepth < config.maxQueueDepth) {
       await store.enqueueJobIfAbsent("sync_vercel_trackers", {}, JOB_PRIORITY.SYNC_VERCEL_TRACKERS);
     }
@@ -216,7 +216,7 @@ export async function scheduleDownstreamCrawl(
 
   const bqSync = await store.getSourceSync("bitquery_coldcard");
   const bqLast = bqSync?.lastSyncAt ? new Date(bqSync.lastSyncAt).getTime() : 0;
-  if (!skipNonCritical && ts - bqLast >= config.bitqueryColdcardSyncIntervalSec * 1000) {
+  if (!skipNonCritical && !throttled && ts - bqLast >= config.bitqueryColdcardSyncIntervalSec * 1000) {
     if (!enqueueCache.queueSchedulingPaused && enqueueCache.queueDepth < config.maxQueueDepth) {
       await store.enqueueJobIfAbsent("sync_bitquery_coldcard", {}, JOB_PRIORITY.SYNC_BITQUERY_COLDCARD);
     }

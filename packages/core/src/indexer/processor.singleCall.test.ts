@@ -108,6 +108,8 @@ function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 function mockStore(overrides: Record<string, unknown> = {}): Store {
   return {
     flushRecentHackerActivity: vi.fn().mockResolvedValue(undefined),
+    recordRecentHackerActivity: vi.fn(),
+    findRootHackersForSpenders: vi.fn().mockResolvedValue(new Map()),
     ...overrides,
   } as unknown as Store;
 }

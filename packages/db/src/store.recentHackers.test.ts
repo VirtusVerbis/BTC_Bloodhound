@@ -23,7 +23,7 @@ describe("recent hackers buffer", () => {
 
     const recent = await store.getRecentHackersActivity();
     expect(recent).toEqual([
-      { address: "bc1qhacker", at: "2025-06-01T00:00:00.000Z", victims: 1, downstream: 0 },
+      { address: "bc1qhacker", at: "2025-06-01T00:00:00.000Z", victims: 1, downstream: 0, moved: 0 },
     ]);
   });
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDatabase, runMigrations, Store } from "./index.js";
 
 describe("listDownstreamForPoll", () => {
-  it("orders never-polled before recently polled", async () => {
+  it("reserves a stale slot ahead of never-polled addresses", async () => {
     const { sqlite, db } = openDatabase(":memory:");
     runMigrations(sqlite);
     const store = new Store(db);
@@ -25,7 +25,41 @@ describe("listDownstreamForPoll", () => {
       .run("2020-01-01T00:00:00.000Z", "recent");
 
     const due = await store.listDownstreamForPoll(10, 5, 600);
-    expect(due.map((r) => r.address)).toEqual(["stale", "recent"]);
+    expect(due.map((r) => r.address)).toEqual(["recent", "stale"]);
+  });
+
+  it("reserves the single poll slot for the highest-inbound stale address", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+
+    await store.upsertAddress({
+      address: "never",
+      role: "downstream",
+      hopFromHacker: 1,
+      expandStatus: "expanded",
+    });
+    await store.upsertAddress({
+      address: "small-stale",
+      role: "downstream",
+      hopFromHacker: 1,
+      expandStatus: "expanded",
+    });
+    await store.upsertAddress({
+      address: "whale-stale",
+      role: "downstream",
+      hopFromHacker: 1,
+      expandStatus: "expanded",
+    });
+    await store.upsertSyncState("small-stale", { lastSeenTxid: "tx1" });
+    await store.upsertSyncState("whale-stale", { lastSeenTxid: "tx2" });
+    sqlite.prepare("UPDATE sync_state SET last_polled_at = ? WHERE address = ?").run("2020-01-01T00:00:00.000Z", "small-stale");
+    sqlite.prepare("UPDATE sync_state SET last_polled_at = ? WHERE address = ?").run("2020-06-01T00:00:00.000Z", "whale-stale");
+    sqlite.prepare("UPDATE addresses SET inbound_sats = ? WHERE address = ?").run(1_000, "small-stale");
+    sqlite.prepare("UPDATE addresses SET inbound_sats = ? WHERE address = ?").run(4_000_000, "whale-stale");
+    sqlite.prepare("UPDATE addresses SET inbound_sats = ? WHERE address = ?").run(9_000_000, "never");
+
+    expect((await store.listDownstreamForPoll(1, 5, 600)).map((r) => r.address)).toEqual(["whale-stale"]);
   });
 
   it("countDownstreamPollDue matches poll-eligible downstream nodes", async () => {

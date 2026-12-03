@@ -740,6 +740,59 @@ describe("scheduleDownstreamCrawl", () => {
     expect(store.listDownstreamForPoll).toHaveBeenCalled();
   });
 
+  it("does not enqueue external sync while the queue is throttled", async () => {
+    const store = mockStore({
+      getSchedulerState: vi.fn().mockResolvedValue({ queueSchedulingPaused: 0, pendingJobCount: 80 }),
+      getSourceSync: vi.fn().mockResolvedValue(null),
+      listHackersCached: vi.fn().mockResolvedValue([]),
+    });
+
+    await scheduleDownstreamCrawl(store, baseConfig(), unlimitedBudget, 0);
+
+    expect(store.enqueueJobIfAbsent).not.toHaveBeenCalledWith(
+      "sync_coldcardwatch",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(store.enqueueJobIfAbsent).not.toHaveBeenCalledWith(
+      "sync_vercel_trackers",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(store.enqueueJobIfAbsent).not.toHaveBeenCalledWith(
+      "sync_bitquery_coldcard",
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("enqueues external sync when the interval is due and the queue is under the throttle", async () => {
+    const store = mockStore({
+      getSchedulerState: vi.fn().mockResolvedValue({ queueSchedulingPaused: 0, pendingJobCount: 10 }),
+      getSourceSync: vi.fn().mockResolvedValue(null),
+      listHackersCached: vi.fn().mockResolvedValue([]),
+      incrementMaintenanceCronCounter: vi.fn().mockResolvedValue(1),
+    });
+
+    await scheduleDownstreamCrawl(store, baseConfig(), unlimitedBudget, 0);
+
+    expect(store.enqueueJobIfAbsent).toHaveBeenCalledWith(
+      "sync_coldcardwatch",
+      {},
+      JOB_PRIORITY.SYNC_COLDCARDWATCH,
+    );
+    expect(store.enqueueJobIfAbsent).toHaveBeenCalledWith(
+      "sync_vercel_trackers",
+      {},
+      JOB_PRIORITY.SYNC_VERCEL_TRACKERS,
+    );
+    expect(store.enqueueJobIfAbsent).toHaveBeenCalledWith(
+      "sync_bitquery_coldcard",
+      {},
+      JOB_PRIORITY.SYNC_BITQUERY_COLDCARD,
+    );
+  });
+
   it("skips enqueue when D1 write quota is blocked", async () => {
     const store = mockStore({
       isD1QuotaBlocked: vi.fn().mockImplementation(async (kind?: string) => kind === "write"),

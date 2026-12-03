@@ -1039,6 +1039,7 @@ describe("applyHackTraceEdgesChunk graph activity", () => {
         at: "2026-01-01T00:00:00.000Z",
         victims: 1,
         downstream: 0,
+        moved: 0,
       },
     ]);
   });
@@ -1070,7 +1071,90 @@ describe("applyHackTraceEdgesChunk graph activity", () => {
         at: "2026-02-01T00:00:00.000Z",
         victims: 1,
         downstream: 0,
+        moved: 0,
       },
     ]);
+  });
+
+  it("records moved activity when a spend lands on an existing downstream address", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+    });
+    await store.upsertAddress({
+      address: "down1",
+      role: "downstream",
+      source: "derived",
+      hopFromHacker: 1,
+    });
+    await store.upsertAddress({
+      address: "down2",
+      role: "downstream",
+      source: "derived",
+      hopFromHacker: 1,
+    });
+    const rootsSpy = vi.spyOn(store, "findRootHackersForSpenders");
+
+    const tx = makeTx(
+      [{ address: "hack1", value: 50_000 }],
+      [
+        { address: "down1", value: 20_000 },
+        { address: "down2", value: 30_000 },
+      ],
+      "spend-known",
+    );
+    const computed = computeHackTraceEdges(tx, new Set(["hack1"]));
+    await applyHackTraceEdgesChunk(
+      store,
+      { txid: tx.txid, blockTime: "2026-03-01T00:00:00.000Z" },
+      computed,
+      { minExpandSats: 0, minVictimIngestSats: 0 },
+    );
+    await store.flushRecentHackerActivity(5);
+
+    expect(rootsSpy).toHaveBeenCalledTimes(1);
+    expect((await store.getAddress("hack1"))?.lastGraphActivityAt).toBe("2026-03-01T00:00:00.000Z");
+    expect(await store.getAddress("down1")).toBeTruthy();
+    const recent = await store.getRecentHackersActivity();
+    expect(recent).toEqual([
+      {
+        address: "hack1",
+        at: "2026-03-01T00:00:00.000Z",
+        victims: 0,
+        downstream: 0,
+        moved: 2,
+      },
+    ]);
+  });
+
+  it("ignores outbound edges below minExpandSats", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+    });
+    const tx = makeTx(
+      [{ address: "hack1", value: 10_000 }],
+      [{ address: "down1", value: 10_000 }],
+      "dust",
+    );
+    const computed = computeHackTraceEdges(tx, new Set(["hack1"]));
+    await applyHackTraceEdgesChunk(
+      store,
+      { txid: tx.txid, blockTime: "2026-03-02T00:00:00.000Z" },
+      computed,
+      { minExpandSats: 100_000, minVictimIngestSats: 0 },
+    );
+    await store.flushRecentHackerActivity(5);
+    expect(await store.getRecentHackersActivity()).toEqual([]);
   });
 });

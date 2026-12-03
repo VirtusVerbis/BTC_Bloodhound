@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Store } from "@cointrace/db";
+import { openDatabase, runMigrations, Store } from "@cointrace/db";
 import type { ChainAddressStats } from "../chain/types.js";
 import {
   applyAddressStats,
@@ -79,5 +79,115 @@ describe("address stats helpers", () => {
     expect(shouldEnqueueRefreshLiveBalance({ balanceStale: true, pollDue: false, auditDue: true })).toBe(false);
     expect(shouldEnqueueRefreshLiveBalance({ balanceStale: true, pollDue: false, auditDue: false })).toBe(true);
     expect(shouldEnqueueRefreshLiveBalance({ balanceStale: false, pollDue: false, auditDue: false })).toBe(false);
+  });
+
+  it("records a flagged hacker when live balance moves by at least minExpandSats", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+      liveBalanceSats: 500_000,
+    });
+    await applyAddressStats(
+      store,
+      "hack1",
+      stats({ funded_txo_sum: 200_000, spent_txo_sum: 0, tx_count: 4 }),
+      { minExpandSats: 100_000 },
+    );
+    await store.flushRecentHackerActivity(5);
+    const recent = await store.getRecentHackersActivity();
+    expect(recent).toEqual([
+      expect.objectContaining({ address: "hack1", victims: 0, downstream: 0, moved: 1 }),
+    ]);
+    expect((await store.getAddress("hack1"))?.lastGraphActivityAt).toEqual(expect.any(String));
+  });
+
+  it("bumps lastGraphActivityAt when balance is unchanged and does not count moved", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+      liveBalanceSats: 600,
+    });
+    const rootsSpy = vi.spyOn(store, "findRootHackersForSpenders");
+    await applyAddressStats(store, "hack1", stats(), { minExpandSats: 100_000, previousObservedTxCount: 10 });
+    await store.flushRecentHackerActivity(5);
+    expect(await store.getRecentHackersActivity()).toEqual([]);
+    expect((await store.getAddress("hack1"))?.lastGraphActivityAt).toEqual(expect.any(String));
+    expect(rootsSpy).not.toHaveBeenCalled();
+  });
+
+  it("ignores balance noise below minExpandSats", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+      liveBalanceSats: 500_000,
+    });
+    await applyAddressStats(
+      store,
+      "hack1",
+      stats({ funded_txo_sum: 450_000, spent_txo_sum: 0, tx_count: 4 }),
+      { minExpandSats: 100_000 },
+    );
+    await store.flushRecentHackerActivity(5);
+    expect(await store.getRecentHackersActivity()).toEqual([]);
+  });
+
+  it("records a tx-count increase and attributes a downstream address to its root", async () => {
+    const { sqlite, db } = openDatabase(":memory:");
+    runMigrations(sqlite);
+    const store = new Store(db);
+    await store.upsertAddress({
+      address: "hack1",
+      role: "hacker",
+      isFlaggedHacker: true,
+      hopFromHacker: 0,
+      liveBalanceSats: 600,
+    });
+    await store.upsertAddress({
+      address: "down1",
+      role: "downstream",
+      hopFromHacker: 1,
+      liveBalanceSats: 1_000_000,
+    });
+    await store.upsertEdge({
+      fromAddress: "hack1",
+      toAddress: "down1",
+      txid: "fund",
+      amountSats: 1_000_000,
+      direction: "out_from_hacker",
+      hopFromHacker: 1,
+    });
+    await store.upsertSyncState("hack1", { lastSeenTxid: "tip", lastObservedTxCount: 10 });
+
+    await applyAddressStats(store, "hack1", stats({ tx_count: 11 }), {
+      minExpandSats: 100_000,
+      previousObservedTxCount: 10,
+    });
+    await applyAddressStats(
+      store,
+      "down1",
+      stats({ funded_txo_sum: 400_000, spent_txo_sum: 0, tx_count: 2 }),
+      { minExpandSats: 100_000 },
+    );
+    await store.flushRecentHackerActivity(5);
+
+    const recent = await store.getRecentHackersActivity();
+    expect(recent).toEqual([
+      expect.objectContaining({ address: "hack1", moved: 2 }),
+    ]);
   });
 });
